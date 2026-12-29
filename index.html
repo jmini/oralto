@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Oralto</title>
+<meta name="description" content="Apprendre à lire les notes à voix haute.">
+<meta name="theme-color" content="#DBE4FF">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Oralto">
+<style>
+  html, body { margin: 0; height: 100%; height: 100dvh; overflow: hidden; background: #F3F6FB; overscroll-behavior: none; touch-action: none; }
+  @media (prefers-color-scheme: dark) { html, body { background: #141B2D; } }
+  #loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;
+    background: #DBE4FF; font-family: system-ui, sans-serif; color: #1C2541; z-index: 10; }
+  #loading .mark { width: 128px; height: 128px; border-radius: 31px; background: #3B5BDB; animation: breathe 1.6s ease-in-out infinite; }
+  #loading p { margin: 0; font-size: 18px; font-weight: 700; }
+  @keyframes breathe { 50% { transform: scale(1.05); } }
+  @media (prefers-reduced-motion: reduce) { #loading .mark { animation: none; } }
+  #unsupported, #failed { display: none; max-width: 420px; padding: 24px; text-align: center; line-height: 1.5; }
+  #failed code { display: block; margin-top: 12px; padding: 10px; border-radius: 10px; background: rgba(27,31,59,.1); font-size: 12px; text-align: left; white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; }
+  #failed a, #unsupported a { color: #1C2541; font-weight: 700; }
+  /* After start-up an error cannot use the loading screen any more: a banner over the app instead. */
+  #late-error { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 20; padding: 14px 16px; border-radius: 16px;
+    background: #FFE9E3; color: #1C2541; font: 14px/1.4 system-ui, sans-serif; box-shadow: 0 4px 20px rgba(27,31,59,.25); }
+  #late-error code { display: block; margin-top: 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 30vh; overflow: auto; }
+  #late-error a { color: #1C2541; font-weight: 700; }
+  /* ?diag=1: what the renderer is doing, drawn in plain HTML over the app. */
+  #diag-panel { position: fixed; top: 8px; right: 8px; z-index: 30; width: min(420px, calc(100vw - 16px)); max-height: 70vh; overflow: auto;
+    padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.95); color: #1C2541; border: 2px solid #1C2541;
+    font: 11px/1.35 ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #diag-panel button { font: 700 13px system-ui, sans-serif; padding: 6px 12px; margin: 0 6px 8px 0; border-radius: 10px; border: 2px solid #1C2541; background: #fff; }
+</style>
+</head>
+<body>
+<div id="loading">
+  <div class="mark" aria-hidden="true">
+    <svg viewBox="0 0 100 100" width="128" height="128"><path d="M12 34 H88 M12 46 H88 M12 58 H88 M12 70 H88" fill="none" stroke="#FFFFFF" stroke-width="3" opacity="0.55"/><path d="M62 16 V86" fill="none" stroke="#FF6B6B" stroke-width="6" stroke-linecap="round"/><ellipse cx="34" cy="64" rx="11" ry="8.5" fill="#FFFFFF" transform="rotate(-20 34 64)"/><path d="M44 61 V30" fill="none" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/><ellipse cx="62" cy="46" rx="12" ry="9.5" fill="#FFD43B" transform="rotate(-20 62 46)"/></svg>
+  </div>
+  <p id="loading-text">Oralto</p>
+  <div id="unsupported">
+    <p lang="fr">Ce navigateur est trop ancien pour Oralto. Mettez à jour l'appareil (iOS 18.2 ou plus récent, ou un navigateur récent).</p>
+    <p lang="en">This browser is too old for Oralto. Please update the device (iOS 18.2 or newer, or a recent browser).</p>
+    <p lang="de">Dieser Browser ist zu alt für Oralto. Bitte aktualisieren Sie das Gerät (iOS 18.2 oder neuer, oder ein aktueller Browser).</p>
+    <p><a href="diag.html">Diagnostic</a></p>
+  </div>
+  <div id="failed">
+    <p lang="fr">Oralto n'a pas pu se lancer sur cet appareil.</p>
+    <p lang="en">Oralto could not start on this device.</p>
+    <p lang="de">Oralto konnte auf diesem Gerät nicht starten.</p>
+    <p><a href="diag.html">Diagnostic</a> · <a href="./" onclick="location.reload(); return false">↻</a></p>
+    <code id="failed-detail"></code>
+  </div>
+</div>
+<script>
+  // The full mode needs WebAssembly GC (Safari 18.2+, Chrome 119+, Firefox 120+). This tiny module
+  // declares a GC struct type: it only validates where GC is supported. The simplified Kotlin/JS
+  // mode planned for older iPads would be loaded here instead.
+  // Never stay on a blank screen: any start-up error, or a start that takes far too long, shows a
+  // message with the error text and a link to the diagnostic page. Compose removes #loading once it
+  // has drawn, after which these handlers do nothing.
+  // A short log of what happened (errors, console errors and warnings, WebGL contexts), kept for
+  // the diagnostic panel (?diag=1) and the error messages.
+  window.oraltoLog = [];
+  function plog(text) {
+    oraltoLog.push((performance.now() / 1000).toFixed(2) + 's ' + String(text).slice(0, 400));
+    if (oraltoLog.length > 120) oraltoLog.shift();
+  }
+  ['error', 'warn'].forEach(function (k) {
+    var original = console[k];
+    console[k] = function () {
+      try { plog(k + ': ' + Array.prototype.map.call(arguments, String).join(' ')); } catch (e) {}
+      return original.apply(console, arguments);
+    };
+  });
+  // Record every WebGL context the renderer asks for, and report a lost one: a lost context draws nothing.
+  window.oraltoCanvases = [];
+  var getContext0 = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+    var ctx = getContext0.apply(this, arguments);
+    if (/webgl/.test(type) && !this.__oralto) {
+      this.__oralto = true;
+      plog('getContext ' + type + ' ' + JSON.stringify(attrs || {}) + ' -> ' + (ctx ? 'ok' : 'null'));
+      if (ctx) oraltoCanvases.push({ canvas: this, gl: ctx });
+      else oraltoFailed('WebGL: getContext(' + type + ') returned null');
+      this.addEventListener('webglcontextlost', function () { plog('webglcontextlost'); oraltoFailed('WebGL context lost'); });
+      this.addEventListener('webglcontextrestored', function () { plog('webglcontextrestored'); });
+    }
+    return ctx;
+  };
+  function oraltoFailed(detail) {
+    plog('FAILED ' + detail);
+    if (!document.getElementById('loading')) { lateError(detail); return; }
+    document.getElementById('loading-text').style.display = 'none';
+    document.querySelector('#loading .mark').style.animation = 'none';
+    document.getElementById('failed').style.display = 'block';
+    var d = document.getElementById('failed-detail');
+    var text = String(detail).slice(0, 600);
+    if (d.textContent.indexOf(text) < 0) d.textContent = (d.textContent ? d.textContent + '\n' : '') + text;
+  }
+  function lateError(detail) {
+    var box = document.getElementById('late-error');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'late-error';
+      box.innerHTML = '<b>Oralto a rencontré un problème.</b> <a href="./" onclick="location.reload(); return false">↻</a> · <a href="diag.html">Diagnostic</a><code></code>';
+      document.body.appendChild(box);
+    }
+    var code = box.querySelector('code');
+    code.textContent = (code.textContent ? code.textContent + '\n' : '') + String(detail).slice(0, 600);
+  }
+  window.addEventListener('error', function (e) { oraltoFailed(e.error ? describe(e.error) : (e.message || 'error')); });
+  function describe(r) {
+    if (!r) return 'unknown';
+    if (typeof r !== 'object') return String(r);
+    return (r.name || 'Error') + ': ' + (r.message || '') + (r.stack ? '\n' + String(r.stack).split('\n').slice(0, 3).join('\n') : '');
+  }
+  window.addEventListener('unhandledrejection', function (e) { oraltoFailed(describe(e.reason)); });
+  // Only a start-up that never finished is a failure: once the loading screen is gone, the app runs.
+  setTimeout(function () { if (document.getElementById('loading')) oraltoFailed('timeout (45 s)'); }, 45000);
+
+  var gc = typeof WebAssembly === 'object' && WebAssembly.validate(new Uint8Array([0,97,115,109,1,0,0,0,1,5,1,95,1,120,0]));
+  // Two builds of the same app: Kotlin/Wasm (oralto.js, the normal one) and Kotlin/JS
+  // (oralto-js.js), which needs plain WebAssembly only (for Skia). The JS one is used:
+  // - with ?js=1;
+  // - when the browser has no WebAssembly GC (older browsers);
+  // - on a device where the Wasm build was seen not to draw (some Safari versions run Compose's
+  //   WebAssembly without any drawing reaching the screen, as on an iPad 8 with iPadOS 26). The
+  //   choice is remembered with the browser's user agent: after a browser update, Wasm is tried
+  //   again. ?wasm=1 forgets it and forces the Wasm build.
+  var ENGINE_KEY = 'oralto:engine';
+  var remembered = null;
+  try {
+    if (/[?&]wasm=1/.test(location.search)) localStorage.removeItem(ENGINE_KEY);
+    remembered = JSON.parse(localStorage.getItem(ENGINE_KEY) || 'null');
+  } catch (e) {}
+  var hasWasm = typeof WebAssembly === 'object';
+  var why = /[?&]js=1/.test(location.search) ? '?js=1'
+    : /[?&]wasm=1/.test(location.search) ? null
+    : !gc && hasWasm ? 'no Wasm GC'
+    : remembered && remembered.engine === 'js' && remembered.ua === navigator.userAgent ? 'Wasm did not draw here' : null;
+  var useJs = why !== null;
+  window.oraltoEngine = useJs ? 'js (' + why + ')' : 'wasm';
+  if (useJs || gc) {
+    var bundle = useJs ? 'oralto-js.js' : 'oralto.js';
+    var s = document.createElement('script'); s.src = bundle; s.onerror = function () { oraltoFailed(bundle + ' not loaded'); }; document.body.appendChild(s);
+    if (!useJs) watchWasmDrawing();
+  } else {
+    document.getElementById('loading-text').style.display = 'none';
+    document.getElementById('unsupported').style.display = 'block';
+    document.querySelector('#loading .mark').style.animation = 'none';
+  }
+  // The symptom: the app has started and Compose has run its draw phase, yet no WebGL draw call
+  // has been made 3 s later (a working start makes dozens at once). Then switch to the JS build.
+  function watchWasmDrawing() {
+    var proto = window.WebGL2RenderingContext && WebGL2RenderingContext.prototype;
+    if (!proto) return;
+    window.oraltoGlDraws = 0;
+    ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'drawRangeElements'].forEach(function (m) {
+      var f = proto[m]; if (f) proto[m] = function () { window.oraltoGlDraws++; return f.apply(this, arguments); };
+    });
+    var since = 0, started = performance.now();
+    var timer = setInterval(function () {
+      if (window.oraltoGlDraws > 0 || performance.now() - started > 60000) { clearInterval(timer); return; }
+      var ready = !document.getElementById('loading') && window.oraltoDraws > 0 && !document.hidden;
+      since = ready ? since || performance.now() : 0;
+      if (since && performance.now() - since > 3000) {
+        clearInterval(timer);
+        plog('Wasm build drew nothing: switching to the JS build');
+        var kept = false;
+        try {
+          localStorage.setItem(ENGINE_KEY, JSON.stringify({ engine: 'js', ua: navigator.userAgent, at: new Date().toISOString() }));
+          kept = !!localStorage.getItem(ENGINE_KEY);
+        } catch (e) {}
+        // Without storage the choice cannot be remembered: say it in the address, or this would loop.
+        var search = location.search.replace(/([?&])wasm=1&?/, '$1').replace(/[?&]$/, '');
+        if (!kept) search += (search ? '&' : '?') + 'js=1';
+        location.replace(location.pathname + search);
+      }
+    }, 250);
+  }
+  // Sound needs an AudioContext created or resumed during a touch on iOS. Every touch checks it:
+  // iOS stops it ("interrupted", not only "suspended") when the app goes to the background or a
+  // call comes in, and only some touch events count as a gesture, depending on the version.
+  function unlockAudio() {
+    try {
+      var C = window.AudioContext || window.webkitAudioContext;
+      if (C && (!window.oraltoAudio || window.oraltoAudio.state === 'closed')) window.oraltoAudio = new C();
+      if (window.oraltoAudio && window.oraltoAudio.state !== 'running') window.oraltoAudio.resume().catch(function () {});
+    } catch (e) {}
+  }
+  ['pointerdown', 'pointerup', 'touchend', 'click'].forEach(function (k) { document.addEventListener(k, unlockAudio, { capture: true, passive: true }); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && window.oraltoAudio) unlockAudio(); });
+  if (/[?&]diag=1/.test(location.search)) startDiagPanel();
+  function startDiagPanel() {
+    // Count draw calls per second: zero means the renderer is not drawing at all.
+    var draws = 0, clears = 0;
+    var proto = window.WebGL2RenderingContext && WebGL2RenderingContext.prototype;
+    if (proto) ['drawElements', 'drawArrays', 'drawArraysInstanced', 'drawElementsInstanced'].forEach(function (m) {
+      var f = proto[m]; if (f) proto[m] = function () { draws++; return f.apply(this, arguments); };
+    });
+    if (proto) { var c0 = proto.clear; proto.clear = function () { clears++; return c0.apply(this, arguments); }; }
+    // Every WebGL call by name: shows how far the renderer gets (programs made? buffers filled?).
+    // Every WebGL call: how many of each, and the first ones in order with their result and any
+    // GL error right after. Comparing this sequence with a working browser shows where the
+    // renderer stops (on the iPad 8 it gives up after its set-up queries, before any shader).
+    var calls = {}, seq = [], inReport = false, ge0 = proto && proto.getError;
+    function short(v) {
+      if (v === null || v === undefined) return String(v);
+      if (typeof v === 'number') return Number.isInteger(v) && v > 9 ? v + '/0x' + v.toString(16) : String(v);
+      if (typeof v === 'string') return JSON.stringify(v.slice(0, 40));
+      if (typeof v === 'object') return v.length !== undefined ? (v.constructor ? v.constructor.name : '') + '[' + v.length + ']' : (v.constructor && v.constructor.name) || 'object';
+      return String(v).slice(0, 40);
+    }
+    function arg(x) { return typeof x === 'number' ? (Number.isInteger(x) && x > 9 ? '0x' + x.toString(16) : String(x)) : short(x); }
+    if (proto) Object.getOwnPropertyNames(proto).forEach(function (m) {
+      if (m === 'constructor' || m === 'getError') return;
+      var d = Object.getOwnPropertyDescriptor(proto, m);
+      if (!d || typeof d.value !== 'function') return;
+      var f = proto[m], hasResult = /^(get|is|create|check)/.test(m);
+      proto[m] = function () {
+        calls[m] = (calls[m] || 0) + 1;
+        var r = f.apply(this, arguments);
+        if (seq.length < 300 && !inReport) {
+          var e = ge0.call(this), out = r;
+          if (m === 'getShaderPrecisionFormat' && r) out = r.rangeMin + '/' + r.rangeMax + '/' + r.precision;
+          if (m === 'getSupportedExtensions' && r) out = r.length + ' ext';
+          seq.push(m + '(' + Array.prototype.map.call(arguments, arg).join(',') + ')' + (hasResult ? '=' + (typeof out === 'string' && m === 'getSupportedExtensions' ? out : short(out)) : '') + (e ? ' ERR 0x' + e.toString(16) : ''));
+        }
+        return r;
+      };
+    });
+    // Skia or Skiko may say why on the console, at a level the start-up log does not keep.
+    ['log', 'info', 'debug'].forEach(function (k) {
+      var original = console[k];
+      console[k] = function () {
+        try { plog(k + ': ' + Array.prototype.map.call(arguments, String).join(' ')); } catch (e) {}
+        return original.apply(console, arguments);
+      };
+    });
+    // A shader the GPU refuses makes Skia skip every draw: log the compiler's and linker's verdict.
+    if (proto) {
+      var cs0 = proto.compileShader, lp0 = proto.linkProgram, ge = proto.getError, failures = 0;
+      proto.compileShader = function (sh) {
+        var r = cs0.apply(this, arguments);
+        if (!this.getShaderParameter(sh, this.COMPILE_STATUS) && failures++ < 4) plog('shader compile FAILED: ' + this.getShaderInfoLog(sh) + ' | ' + String(this.getShaderSource(sh)).slice(0, 200));
+        return r;
+      };
+      proto.linkProgram = function (pr) {
+        var r = lp0.apply(this, arguments);
+        if (!this.getProgramParameter(pr, this.LINK_STATUS) && failures++ < 4) plog('program link FAILED: ' + this.getProgramInfoLog(pr));
+        return r;
+      };
+      var errors = 0;
+      window.oraltoGlErrors = function (gl) { var e = ge.call(gl); if (e && errors++ < 6) plog('gl error 0x' + e.toString(16)); };
+    }
+    var panel, lastDraws = 0, lastClears = 0, rate = '', frames = 0;
+    (function raf() { frames++; requestAnimationFrame(raf); })();
+    function report() {
+      inReport = true;
+      try { return buildReport(); } finally { inReport = false; }
+    }
+    function buildReport() {
+      var lines = [];
+      lines.push('Oralto ' + (window.oraltoVersion || '?') + ' (' + window.oraltoEngine + ') · ' + new Date().toISOString().slice(0, 16));
+      lines.push(navigator.userAgent);
+      lines.push('compose: ' + (window.oraltoCompose || 'no layout reported'));
+      lines.push('compose draw phase: ' + (window.oraltoDraws ? window.oraltoDraws + ' times, last at ' + window.oraltoDrawSize + ' px' : 'never ran'));
+      lines.push('window ' + innerWidth + '×' + innerHeight + ' @' + devicePixelRatio + 'x · visual ' + (window.visualViewport ? Math.round(visualViewport.width) + '×' + Math.round(visualViewport.height) : '?') + ' · ' + document.visibilityState);
+      lines.push('loading screen: ' + (document.getElementById('loading') ? 'still there' : 'removed') + ' · rAF frames ' + frames);
+      lines.push('draw calls/s ' + rate);
+      var a = window.oraltoAudio;
+      lines.push('audio: ' + (a ? a.state + ' · ' + a.sampleRate + ' Hz · time ' + a.currentTime.toFixed(1) + ' s' : 'not created (no touch yet)'));
+      lines.push('webgl calls: ' + Object.keys(calls).sort(function (a, b) { return calls[b] - calls[a]; }).slice(0, 24).map(function (k) { return k + ' ' + calls[k]; }).join(', '));
+      oraltoCanvases.forEach(function (x, i) {
+        var c = x.canvas, r = c.getBoundingClientRect(), gl = x.gl, cs = getComputedStyle(c);
+        lines.push('canvas ' + i + ': buffer ' + c.width + '×' + c.height + ' · css ' + Math.round(r.width) + '×' + Math.round(r.height) + ' at ' + Math.round(r.left) + ',' + Math.round(r.top) +
+          ' · lost ' + gl.isContextLost() + ' · drawing buffer ' + gl.drawingBufferWidth + '×' + gl.drawingBufferHeight + ' · display ' + cs.display + ' · visibility ' + cs.visibility + ' · opacity ' + cs.opacity);
+        try {
+          var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+          lines.push('  GPU ' + (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) + ' · max renderbuffer ' + gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) + ' · viewport ' + gl.getParameter(gl.MAX_VIEWPORT_DIMS).join('×'));
+          lines.push('  attrs ' + JSON.stringify(gl.getContextAttributes()));
+        } catch (e) { lines.push('  ' + e); }
+      });
+      if (!oraltoCanvases.length) lines.push('no WebGL canvas created');
+      var top = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      lines.push('element at centre: ' + (top ? top.tagName + (top.id ? '#' + top.id : '') : 'none'));
+      lines.push('--- log');
+      return lines.concat(oraltoLog, ['--- webgl sequence (first ' + seq.length + ')'], seq).join('\n');
+    }
+    function render() {
+      if (!panel) {
+        panel = document.createElement('div'); panel.id = 'diag-panel';
+        panel.innerHTML = '<button id="diag-copy">Copier</button><button id="diag-hide">Masquer</button><div id="diag-text"></div>';
+        document.body.appendChild(panel);
+        panel.querySelector('#diag-copy').onclick = function () { navigator.clipboard && navigator.clipboard.writeText(report()); };
+        panel.querySelector('#diag-hide').onclick = function () { panel.style.display = 'none'; };
+      }
+      panel.querySelector('#diag-text').textContent = report();
+    }
+    setInterval(function () {
+      if (window.oraltoGlErrors) oraltoCanvases.forEach(function (x) { oraltoGlErrors(x.gl); });
+      rate = (draws - lastDraws) + ' draws, ' + (clears - lastClears) + ' clears · since start ' + draws + ' draws, ' + clears + ' clears';
+      lastDraws = draws; lastClears = clears;
+      if (document.body) render();
+    }, 1000);
+  }
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+  }
+  // An app installed on a phone is rarely restarted: Android brings back the same page for days.
+  // Each time it comes back to the foreground, ask the site which version it serves; when it is not
+  // the one running, reload. The game in progress is saved after every move, so nothing is lost,
+  // and the child sees a reload at the moment the app reappears rather than in the middle of play.
+  function oraltoCheckUpdate() {
+    if (!window.oraltoVersion || location.protocol === 'file:') return;
+    fetch('version.json', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (v) {
+      if (!v || !v.version || v.version === window.oraltoVersion) return;
+      // One attempt per version: should the reload still bring the old app, do not loop.
+      try { if (sessionStorage.getItem('oraltoUpdateTried') === v.version) return; sessionStorage.setItem('oraltoUpdateTried', v.version); } catch (e) {}
+      plog('update ' + window.oraltoVersion + ' -> ' + v.version);
+      var reload = function () { location.replace(location.pathname + location.search); };
+      navigator.serviceWorker && navigator.serviceWorker.getRegistration
+        ? navigator.serviceWorker.getRegistration().then(function (reg) { return reg && reg.update(); }).catch(function () {}).then(reload)
+        : reload();
+    }).catch(function () {});
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) oraltoCheckUpdate(); });
+  window.addEventListener('pageshow', function (e) { if (e.persisted) oraltoCheckUpdate(); });
+</script>
+</body>
+</html>
