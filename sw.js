@@ -3,8 +3,8 @@
 // fetched network-first so an update arrives as soon as the device is online. Network-first means
 // revalidating with the server (cache: 'no-cache'): the browser's HTTP cache would otherwise answer
 // with the previous page and loader for up to ten minutes after a publication.
-const CACHE = 'oralto-v2';
-const SHELL = ['./', 'index.html', 'oralto.js', 'version.json', 'manifest.webmanifest', 'icons/favicon.svg', 'icons/apple-touch-icon.png', 'icons/icon-192.png'];
+const CACHE = 'oralto-v3';
+const SHELL = ['./', 'index.html', 'oralto.js', 'readings.js', 'version.json', 'manifest.webmanifest', 'icons/favicon.svg', 'icons/apple-touch-icon.png', 'icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -18,7 +18,7 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   const path = new URL(req.url).pathname;
-  const networkFirst = req.mode === 'navigate' || path.endsWith('/') || path.endsWith('index.html') || path.endsWith('oralto.js') || path.endsWith('oralto-js.js') || path.endsWith('version.json')
+  const networkFirst = req.mode === 'navigate' || path.endsWith('/') || path.endsWith('index.html') || path.endsWith('oralto.js') || path.endsWith('oralto-js.js') || path.endsWith('readings.js') || path.endsWith('version.json')
     // The JS build's Skia files keep the same name from one version to the next.
     || path.endsWith('.mjs') || path.endsWith('skiko.wasm');
   if (networkFirst) {
